@@ -95,13 +95,35 @@ interface AnswerRow {
   graded_method: string | null;
 }
 
-/** Map the new engine's adapter output into this file's GradeResult shape. */
-function toGradeResult(result: LovableCorrectionResult): GradeResult {
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Map the new engine's adapter output into this file's GradeResult shape,
+ * rescaled to the question's real points.
+ *
+ * Every profile in the engine declares a fixed point total (by design --
+ * "no percentages, no implicit weights... set in the profile"), which need
+ * not equal a specific real question's own points column (confirmed via a
+ * local simulation while integrating: a grammatik_satzbau/Finalsatz question
+ * given points=1 came back with maxScore=0.5, that profile's own fixed
+ * total). Rescaling here, universally, is safe because "replace V1 entirely"
+ * means every bac_type now goes through this one path -- there is no other
+ * engine's behavior to stay compatible with for any subset of types, unlike
+ * the earlier, narrower integration (bac-voyage's own PR) that scoped this
+ * same fix to exactly 3 types for that reason.
+ */
+function toGradeResult(result: LovableCorrectionResult, questionPoints: number): GradeResult {
+  const needsRescale = result.maxScore > 0 && result.maxScore !== questionPoints;
+  const factor = needsRescale ? questionPoints / result.maxScore : 1;
+  const score = round2(result.score * factor);
+  const maxScore = needsRescale ? round2(questionPoints) : result.maxScore;
   return {
-    score: result.score,
-    maxScore: result.maxScore,
-    isCorrect: result.isCorrect,
-    isPartial: result.isPartial,
+    score,
+    maxScore,
+    isCorrect: maxScore > 0 && score >= maxScore,
+    isPartial: score > 0 && score < maxScore,
     feedback_fr: translateFeedback(result.feedback, "fr"),
     feedback_de: translateFeedback(result.feedback, "de"),
     needsManualReview: result.manual,
@@ -226,7 +248,7 @@ export async function gradeExamAttempt(attemptId: string): Promise<ExamGradingRe
         order_index: question.order_index,
       };
       const engineResult = gradeWithEngine(engine, adaptedQuestion, answer.response);
-      result = toGradeResult(engineResult);
+      result = toGradeResult(engineResult, question.points);
       gradedMethod = result.needsManualReview ? "manual" : "auto";
     } catch (err) {
       console.error(`[grading-orchestrator] Error grading question ${question.id}:`, err);
